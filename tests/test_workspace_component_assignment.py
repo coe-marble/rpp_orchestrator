@@ -197,8 +197,12 @@ def test_duplicate_configuration_copies_independent_assignments(
     record = ws.create_component("Controller1", "testlib::TestPlugin")
     ws.assign_component_to_script(script, "ctl_main", record.id)
 
+    description = ws.read_script_description(script.path)
+    description["Configurations"]["Default"]["ParameterContext"] = {"namespace": "boat"}
+    ws._write_script_description_payload(description, script.path)
     ws.duplicate_script_configuration(script, "Default", "Copy")
     description = ws.read_script_description(script.path)
+    assert description["Configurations"]["Copy"]["ParameterContext"] == {"namespace": "boat"}
     copied = ws.script_configuration_components(description, "Copy")
     assert [item["Id"] for item in copied["ctl_main"]] == [record.id]
 

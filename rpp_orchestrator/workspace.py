@@ -602,6 +602,7 @@ class Workspace:
         self,
         script_h: ScriptHandle,
         configuration_name: str,
+        *, parameter_context: dict[str, Any] | None = None,
     ) -> None:
         name = configuration_name.strip()
         if not name:
@@ -612,6 +613,10 @@ class Workspace:
             raise ValueError(f"Configuration '{name}' already exists.")
 
         configurations[name] = {"Components": {}}
+        if parameter_context is not None:
+            if not isinstance(parameter_context, dict) or not isinstance(parameter_context.get("namespace", ""), str):
+                raise ValueError("ParameterContext must be a dictionary with a string namespace")
+            configurations[name]["ParameterContext"] = copy.deepcopy(parameter_context)
         self._write_script_description_payload(description, script_h.path)
 
     def duplicate_script_configuration(
@@ -628,12 +633,8 @@ class Workspace:
         if name in configurations:
             raise ValueError(f"Configuration '{name}' already exists.")
 
-        source_components = self.script_configuration_components(
-            description, source_configuration_name
-        )
-        configurations[name] = {
-            "Components": copy.deepcopy(source_components)
-        }
+        self.script_configuration_components(description, source_configuration_name)
+        configurations[name] = copy.deepcopy(configurations[source_configuration_name])
         self._write_script_description_payload(description, script_h.path)
 
     def rename_script_configuration(
@@ -1003,11 +1004,11 @@ class Workspace:
                     self.part_records.update(copied_records)
                     copied_root_ids[source_root.id] = copied_root.id
 
-                target_configurations[target_name] = {
-                    "Components": self._rewrite_configuration_component_ids(
-                        source_components, copied_root_ids
-                    )
-                }
+                source_name = source_configuration_name or source_description["ActiveConfiguration"]
+                target_configurations[target_name] = copy.deepcopy(
+                    source_description["Configurations"][source_name])
+                target_configurations[target_name]["Components"] = self._rewrite_configuration_component_ids(
+                    source_components, copied_root_ids)
                 self._write_script_description_payload(
                     target_description, target_script.path
                 )
