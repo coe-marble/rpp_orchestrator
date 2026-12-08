@@ -166,10 +166,11 @@ def test_script_write_failure_restores_assignments_and_removes_copies(
     before_files = files_under(target.root)
     before_records = copy.deepcopy(target.part_records)
     source_files = files_under(workspaces.source.root)
-    description_path = workspaces.target_script.description_path
+    expected_description_path = workspaces.target_script.description_path
     failure = PermissionError("cannot save configuration")
 
-    def failed_write(_description, _script_path):
+    def failed_write(_description, _script_path, *, description_path):
+        assert description_path == expected_description_path
         if partial_write:
             description_path.write_text('{"Configurations":', encoding="utf-8")
         raise failure

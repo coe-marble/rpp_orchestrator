@@ -81,16 +81,18 @@ class ScriptHandle:
 
     def remove_component_from_slot(self, slot_name: str) -> None:
         """Remove a component slot from the script's COMPONENTS dict."""
-        description = self.ws.read_script_description(self.path)
+        description = self.load_description()
         components = self.ws.active_script_components(description)
         if slot_name not in components:
             raise ValueError(f"Component slot '{slot_name}' does not exist in script.")
         del components[slot_name]
-        self.ws.write_script_description(self.path, self.language, components, self.slots)
+        self.ws.write_script_description(
+            self.path, self.language, components, self.slots, description_path=self.description_path
+        )
 
 
     def load_description(self) -> dict[str, Any]:
-        return self.ws.read_script_description(self.path)
+        return self.ws.read_script_description(self.path, description_path=self.description_path)
 
     def _load_class_python(self) -> Any:
         module = import_python_module_from_path(self.path.stem, self.path)

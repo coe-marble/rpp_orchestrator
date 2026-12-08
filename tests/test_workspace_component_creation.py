@@ -229,6 +229,34 @@ def test_same_named_scripts_from_different_libraries_have_distinct_bindings(
     assert linked_names == {"first::controller", "second::controller"}
 
 
+def test_scripts_sharing_source_keep_separate_configuration_namespaces(tmp_path: Path) -> None:
+    workspace = create_workspace(tmp_path / "workspace", name="workspace")
+    source = tmp_path / "control_script.hpp"
+    source.write_text("// Shared script source\n", encoding="utf-8")
+    control = workspace.link_registered_script(source, "demo::control_script", "demo", "cpp")
+    following = workspace.link_registered_script(source, "demo::path_following", "demo", "cpp")
+    workspace.create_script_configuration(
+        following, "Simulation", parameter_context={"frame": "map"}
+    )
+
+    workspace.set_script_configuration_namespace(control, "Default", "primary")
+    workspace.set_script_configuration_namespace(following, "Simulation", "survey")
+    scripts = {script.load_description()["ScriptName"]: script for script in workspace.list_scripts()}
+
+    assert control.description_path != following.description_path
+    assert scripts["demo::control_script"].load_description()["Configurations"]["Default"][
+        "ParameterContext"
+    ] == {"namespace": "primary"}
+    assert scripts["demo::path_following"].load_description()["Configurations"]["Simulation"][
+        "ParameterContext"
+    ] == {"frame": "map", "namespace": "survey"}
+
+    workspace.set_script_configuration_namespace(following, "Simulation", "")
+    assert following.load_description()["Configurations"]["Simulation"]["ParameterContext"] == {
+        "frame": "map"
+    }
+
+
 def test_default_script_source_is_language_dependent() -> None:
     source = default_script_source(Path("DemoScript"))
 

@@ -16,6 +16,7 @@ from PyQt6.QtCore import QSignalBlocker, QTimer, Qt
 from PyQt6.QtGui import QAction, QColor
 from PyQt6.QtWidgets import (
     QDialog,
+    QDialogButtonBox,
     QFileDialog,
     QFormLayout,
     QGroupBox,
@@ -255,6 +256,14 @@ class WorkspaceEditor(QWidget):
         )
         self.delete_configuration_button.setEnabled(False)
 
+        self.configure_button = QPushButton("Configure", self)
+        self.configure_button.clicked.connect(self.configure_selected_script)
+        self.configure_button.setEnabled(False)
+
+        self.configure_script_button = QPushButton("Configure", self)
+        self.configure_script_button.clicked.connect(self.configure_selected_script)
+        self.configure_script_button.setEnabled(False)
+
         self.delete_script_button = QPushButton("Remove", self)
         self.delete_script_button.clicked.connect(self.delete_selected_script)
         self.delete_script_button.setEnabled(False)
@@ -286,6 +295,7 @@ class WorkspaceEditor(QWidget):
         configuration_actions_layout = QHBoxLayout(self.configuration_actions)
         configuration_actions_layout.setContentsMargins(0, 0, 0, 0)
         configuration_actions_layout.setSpacing(6)
+        configuration_actions_layout.addWidget(self.configure_button)
         configuration_actions_layout.addWidget(self.new_configuration_button)
         configuration_actions_layout.addWidget(self.duplicate_configuration_button)
         configuration_actions_layout.addWidget(self.rename_configuration_button)
@@ -297,6 +307,7 @@ class WorkspaceEditor(QWidget):
         script_management_actions_layout.setSpacing(6)
         script_management_actions_layout.addWidget(self.add_script_button)
         script_management_actions_layout.addWidget(self.refresh_scripts_button)
+        script_management_actions_layout.addWidget(self.configure_script_button)
         script_management_actions_layout.addWidget(self.delete_script_button)
 
         script_actions_layout.addWidget(self.help_label)
@@ -465,18 +476,18 @@ class WorkspaceEditor(QWidget):
             return
         for script_h in self.workspace.list_scripts():
             script_path = script_h.path
-            self.workspace.ensure_script_assignments(script_path)
             description = script_h.load_description()
             script_label = script_path.name
-            if description.get("Linked") and description.get("ScriptLibrary"):
-                script_label = (
-                    f"{description.get('ScriptName', script_path.stem).split('::')[-1]} "
-                    f"[{description['ScriptLibrary']}]"
-                )
+            if description.get("ScriptLibrary"):
+                script_label = description.get("ScriptName", script_path.stem).split("::")[-1]
+                if description.get("Linked"):
+                    script_label += f" [{description['ScriptLibrary']}]"
             script_item = QTreeWidgetItem([script_label])
+            script_item.setToolTip(0, str(script_path))
             script_item.setData(0, Qt.ItemDataRole.UserRole, {
                 "kind": "script",
                 "script_path": str(script_path),
+                "description_path": str(script_h.description_path),
             })
             self.script_tree.addTopLevelItem(script_item)
             active_configuration = description["ActiveConfiguration"]
@@ -485,6 +496,7 @@ class WorkspaceEditor(QWidget):
                 configuration_item.setData(0, Qt.ItemDataRole.UserRole, {
                     "kind": "configuration",
                     "script_path": str(script_path),
+                    "description_path": str(script_h.description_path),
                     "configuration_name": configuration_name,
                 })
                 if configuration_name == active_configuration:
@@ -536,12 +548,14 @@ class WorkspaceEditor(QWidget):
         if not isinstance(payload, dict):
             return
         script_path = Path(payload["script_path"])
-        script_handle = ScriptHandle(script_path, self.workspace)
+        script_handle = ScriptHandle(
+            script_path, self.workspace, description_path=Path(payload["description_path"])
+        )
+        description = script_handle.load_description()
         self.current_script_handle = script_handle
         if payload["kind"] == "configuration":
             self.current_configuration_name = payload["configuration_name"]
         else:
-            description = script_handle.load_description()
             self.current_configuration_name = description["ActiveConfiguration"]
         self._refresh_parts_from_script(script_handle)
         self._update_script_management_buttons()
@@ -1203,6 +1217,8 @@ class WorkspaceEditor(QWidget):
         self.script_management_actions.setVisible(not has_selected_configuration)
         self.configuration_actions.setVisible(has_selected_configuration)
         self.debug_script_button.setEnabled(has_script)
+        self.configure_script_button.setEnabled(has_script)
+        self.configure_button.setEnabled(has_selected_configuration)
         self.new_configuration_button.setEnabled(has_script)
         self.duplicate_configuration_button.setEnabled(has_selected_configuration)
         self.rename_configuration_button.setEnabled(has_selected_configuration)
@@ -1514,7 +1530,10 @@ class WorkspaceEditor(QWidget):
         if payload.get("kind") != "configuration" or self.workspace is None:
             return
 
-        script_handle = ScriptHandle(Path(payload["script_path"]), self.workspace)
+        script_handle = ScriptHandle(
+            Path(payload["script_path"]), self.workspace,
+            description_path=Path(payload["description_path"]),
+        )
         configuration_name = payload["configuration_name"]
         self.workspace.set_active_script_configuration(
             script_handle, configuration_name
@@ -1658,6 +1677,75 @@ class WorkspaceEditor(QWidget):
             f"Duplicated configuration {source_name} as {configuration_name}"
         )
 
+    def configure_selected_script(self) -> None:
+        workspace = self.workspace
+        script_handle = self.current_script_handle
+        configuration_name = self.current_configuration_name
+        if workspace is None or script_handle is None or configuration_name is None:
+            return
+        try:
+            description = script_handle.load_description()
+            if description is None:
+                raise ValueError(f"Script description '{script_handle.description_path}' is unavailable.")
+            configuration = description["Configurations"].get(configuration_name)
+            if configuration is None:
+                raise ValueError(f"Configuration '{configuration_name}' does not exist.")
+            parameter_context = configuration.get("ParameterContext", {})
+            if not isinstance(parameter_context, dict):
+                raise ValueError("ParameterContext must be a dictionary.")
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Configure", str(exc))
+            return
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Configure Script")
+        layout = QFormLayout(dialog)
+        script_name = description.get("ScriptName") or script_handle.path.stem
+        layout.addRow("Script name", QLabel(script_name, dialog, textFormat=Qt.TextFormat.PlainText))
+        layout.addRow(
+            "Configuration", QLabel(configuration_name, dialog, textFormat=Qt.TextFormat.PlainText)
+        )
+        runtime_name_editor = QLineEdit(dialog)
+        runtime_name = description.get("RuntimeName", "")
+        if isinstance(runtime_name, str):
+            runtime_name_editor.setText(runtime_name)
+        runtime_name_editor.setPlaceholderText(script_name.rsplit("::", 1)[-1])
+        runtime_name_editor.setToolTip(
+            "ROS name shared by all configurations of this script. Defaults to the script name."
+        )
+        layout.addRow("&Runtime name", runtime_name_editor)
+
+        namespace_editor = QLineEdit(dialog)
+        namespace = parameter_context.get("namespace")
+        if isinstance(namespace, str):
+            namespace_editor.setText(namespace)
+        namespace_editor.setPlaceholderText("No namespace override")
+        namespace_editor.setToolTip("Configuration namespace for ROS interfaces and component parameters.")
+        layout.addRow("&Namespace", namespace_editor)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel,
+            parent=dialog,
+        )
+        layout.addRow(buttons)
+        buttons.rejected.connect(dialog.reject)
+
+        def save_configuration() -> None:
+            try:
+                workspace.set_script_settings(
+                    script_handle, configuration_name, namespace=namespace_editor.text(),
+                    runtime_name=runtime_name_editor.text(),
+                )
+            except (OSError, ValueError) as exc:
+                QMessageBox.warning(dialog, "Configure", str(exc))
+                return
+            dialog.accept()
+
+        buttons.accepted.connect(save_configuration)
+        runtime_name_editor.setFocus()
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.log_message(f"Saved settings for {configuration_name}")
+
     def rename_selected_configuration(self) -> None:
         if self.workspace is None or self.current_script_handle is None:
             return
@@ -1734,9 +1822,10 @@ class WorkspaceEditor(QWidget):
         if not isinstance(payload, dict):
             return
         script_path = Path(payload["script_path"])
-        description = self.workspace.read_script_description(script_path)
-        if description.get("Linked", False):
-            confirmation = f"Remove {script_path.name} from this workspace?"
+        description_path = Path(payload["description_path"])
+        description = self.workspace.read_script_description(script_path, description_path=description_path)
+        if description.get("Linked", False) or self.workspace.script_source_is_shared(script_path, description_path):
+            confirmation = f"Remove {description.get('ScriptName', script_path.name)} from this workspace?"
         else:
             confirmation = (
                 f"Delete {script_path.name} and remove it from this workspace?"
@@ -1745,7 +1834,7 @@ class WorkspaceEditor(QWidget):
             "Remove Script", confirmation) \
                 != QMessageBox.StandardButton.Yes:
             return
-        self.workspace.remove_script(script_path)
+        self.workspace.remove_script(script_path, description_path=description_path)
         self.refresh_scripts()
 
     def open_workspace_context(self) -> None:
@@ -1763,7 +1852,7 @@ class WorkspaceEditor(QWidget):
         for index in range(self.script_tree.topLevelItemCount()):
             script_item = self.script_tree.topLevelItem(index)
             payload = script_item.data(0, Qt.ItemDataRole.UserRole)
-            if Path(payload["script_path"]) != script_handle.path:
+            if Path(payload["description_path"]) != script_handle.description_path:
                 continue
             if configuration_name is None:
                 self.script_tree.setCurrentItem(script_item)

@@ -5,6 +5,7 @@ from pathlib import Path
 import copy
 import hashlib
 import json
+import re
 import shutil
 from typing import Any, Generator
 
@@ -53,15 +54,19 @@ class ScriptDescription:
     configurations: dict[str, dict[str, Any]]
     active_configuration: str
     spec: dict[str, str]
+    runtime_name: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        description = {
             "ScriptPath": str(self.script_path),
             "Language": self.language,
             "Configurations": self.configurations,
             "ActiveConfiguration": self.active_configuration,
             "Spec": self.spec
         }
+        if self.runtime_name:
+            description["RuntimeName"] = self.runtime_name
+        return description
 
 
 class Workspace:
@@ -216,11 +221,12 @@ class Workspace:
         script_path = script_path.expanduser().resolve()
         if not script_path.exists():
             raise FileNotFoundError(f"Script file does not exist: {script_path}")
-        description_path = self.get_script_description_path(script_path)
-        if description_path.exists():
+        for description_path in self._matching_script_description_paths(script_path):
             existing = _json_load(description_path)
-            existing_path = self._resolve_description_script_path(existing)
-            if existing_path == script_path:
+            same_registration = existing.get("ScriptLibrary") == library and existing.get("ScriptName") in (
+                script_name, script_name.rsplit("::", 1)[-1]
+            )
+            if same_registration or (existing.get("Linked") and not existing.get("ScriptLibrary")):
                 script_handle = ScriptHandle(
                     script_path, self, language=language,
                     description_path=description_path,
@@ -271,12 +277,14 @@ class Workspace:
         script_name: str,
         library: str | None,
     ) -> None:
-        description = self.read_script_description(script_handle.path)
+        description = script_handle.load_description()
         description["Linked"] = linked
         description["ScriptName"] = script_name
         description["ScriptLibrary"] = library
         description["Spec"] = script_handle.slots
-        self._write_script_description_payload(description, script_handle.path)
+        self._write_script_description_payload(
+            description, script_handle.path, description_path=script_handle.description_path
+        )
 
     def create_script(self,
             script_path_or_name: Path | str, source: str | None = None,
@@ -323,13 +331,14 @@ class Workspace:
         )
         return script_handle
 
-    def remove_script(self, script_path: Path) -> None:
-        description = self.read_script_description(script_path)
+    def remove_script(self, script_path: Path, *, description_path: Path | None = None) -> None:
+        description_path = description_path or self.get_script_description_path(script_path)
+        description = self.read_script_description(script_path, description_path=description_path)
         if description is None:
             return
-        if not description.get("Linked", False) and script_path.exists():
+        if (not description.get("Linked", False) and script_path.exists()
+                and not self.script_source_is_shared(script_path, description_path)):
             script_path.unlink()
-        description_path = self.get_script_description_path(script_path)
         if description_path.exists():
             description_path.unlink()
 
@@ -502,6 +511,18 @@ class Workspace:
 
     def get_script_description_path(self, script_path: Path) -> Path:
         self.script_descriptions_path.mkdir(parents=True, exist_ok=True)
+        return next(
+            self._matching_script_description_paths(script_path),
+            self.script_descriptions_path / f"{script_path.stem}.json",
+        )
+
+    def script_source_is_shared(self, script_path: Path, description_path: Path) -> bool:
+        return any(
+            candidate != description_path
+            for candidate in self._matching_script_description_paths(script_path)
+        )
+
+    def _matching_script_description_paths(self, script_path: Path) -> Generator[Path, None, None]:
         resolved_script_path = script_path.expanduser().resolve()
         for description_path in self.script_descriptions_path.glob("*.json"):
             try:
@@ -510,8 +531,7 @@ class Workspace:
             except (KeyError, OSError, ValueError, json.JSONDecodeError):
                 continue
             if described_path == resolved_script_path:
-                return description_path
-        return self.script_descriptions_path / f"{script_path.stem}.json"
+                yield description_path
 
     def _description_script_root(self, description: dict[str, Any]) -> Path:
         library_name = description.get("ScriptLibrary")
@@ -554,8 +574,10 @@ class Workspace:
         digest = hashlib.sha256(script_name.encode("utf-8")).hexdigest()[:12]
         return self.script_descriptions_path / f"linked_{digest}.json"
 
-    def read_script_description(self, script_path: Path) -> dict[str, Any] | None:
-        assignments_path = self.get_script_description_path(script_path)
+    def read_script_description(
+        self, script_path: Path, *, description_path: Path | None = None,
+    ) -> dict[str, Any] | None:
+        assignments_path = description_path or self.get_script_description_path(script_path)
         if assignments_path.exists():
             try:
                 payload = json.loads(assignments_path.read_text(encoding="utf-8"))
@@ -607,7 +629,7 @@ class Workspace:
         name = configuration_name.strip()
         if not name:
             raise ValueError("Configuration name cannot be empty.")
-        description = self.read_script_description(script_h.path)
+        description = script_h.load_description()
         configurations = description["Configurations"]
         if name in configurations:
             raise ValueError(f"Configuration '{name}' already exists.")
@@ -617,7 +639,53 @@ class Workspace:
             if not isinstance(parameter_context, dict) or not isinstance(parameter_context.get("namespace", ""), str):
                 raise ValueError("ParameterContext must be a dictionary with a string namespace")
             configurations[name]["ParameterContext"] = copy.deepcopy(parameter_context)
-        self._write_script_description_payload(description, script_h.path)
+        self._write_script_description_payload(
+            description, script_h.path, description_path=script_h.description_path
+        )
+
+    def set_script_configuration_namespace(
+        self, script_h: ScriptHandle, configuration_name: str, namespace: str,
+    ) -> None:
+        self.set_script_settings(
+            script_h, configuration_name, namespace=namespace
+        )
+
+    def set_script_settings(
+        self, script_h: ScriptHandle, configuration_name: str, *,
+        namespace: str, runtime_name: str | None = None,
+    ) -> None:
+        description = script_h.load_description()
+        if description is None:
+            raise ValueError(f"Script description '{script_h.description_path}' is unavailable.")
+        self.script_configuration_components(description, configuration_name)
+        configuration = description["Configurations"][configuration_name]
+        context = configuration.get("ParameterContext", {})
+        if not isinstance(context, dict):
+            raise ValueError("ParameterContext must be a dictionary.")
+        context = context.copy()
+        namespace = namespace.strip()
+        if namespace:
+            context["namespace"] = namespace
+        else:
+            context.pop("namespace", None)
+        if context:
+            configuration["ParameterContext"] = context
+        else:
+            configuration.pop("ParameterContext", None)
+        if runtime_name is not None:
+            runtime_name = runtime_name.strip()
+            if runtime_name:
+                if not re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]*", runtime_name):
+                    raise ValueError(
+                        "Runtime name must start with a letter or underscore "
+                        "and contain only letters, digits, or underscores."
+                    )
+                description["RuntimeName"] = runtime_name
+            else:
+                description.pop("RuntimeName", None)
+        self._write_script_description_payload(
+            description, script_h.path, description_path=script_h.description_path
+        )
 
     def duplicate_script_configuration(
         self,
@@ -628,14 +696,16 @@ class Workspace:
         name = new_configuration_name.strip()
         if not name:
             raise ValueError("Configuration name cannot be empty.")
-        description = self.read_script_description(script_h.path)
+        description = script_h.load_description()
         configurations = description["Configurations"]
         if name in configurations:
             raise ValueError(f"Configuration '{name}' already exists.")
 
         self.script_configuration_components(description, source_configuration_name)
         configurations[name] = copy.deepcopy(configurations[source_configuration_name])
-        self._write_script_description_payload(description, script_h.path)
+        self._write_script_description_payload(
+            description, script_h.path, description_path=script_h.description_path
+        )
 
     def rename_script_configuration(
         self,
@@ -646,7 +716,7 @@ class Workspace:
         new_name = new_configuration_name.strip()
         if not new_name:
             raise ValueError("Configuration name cannot be empty.")
-        description = self.read_script_description(script_h.path)
+        description = script_h.load_description()
         configurations = description["Configurations"]
         if configuration_name not in configurations:
             raise ValueError(f"Configuration '{configuration_name}' does not exist.")
@@ -661,12 +731,14 @@ class Workspace:
         }
         if description["ActiveConfiguration"] == configuration_name:
             description["ActiveConfiguration"] = new_name
-        self._write_script_description_payload(description, script_h.path)
+        self._write_script_description_payload(
+            description, script_h.path, description_path=script_h.description_path
+        )
 
     def delete_script_configuration(
         self, script_h: ScriptHandle, configuration_name: str
     ) -> None:
-        description = self.read_script_description(script_h.path)
+        description = script_h.load_description()
         configurations = description["Configurations"]
         if configuration_name not in configurations:
             raise ValueError(f"Configuration '{configuration_name}' does not exist.")
@@ -676,16 +748,20 @@ class Workspace:
         del configurations[configuration_name]
         if description["ActiveConfiguration"] == configuration_name:
             description["ActiveConfiguration"] = next(iter(configurations))
-        self._write_script_description_payload(description, script_h.path)
+        self._write_script_description_payload(
+            description, script_h.path, description_path=script_h.description_path
+        )
 
     def set_active_script_configuration(
         self, script_h: ScriptHandle, configuration_name: str
     ) -> None:
-        description = self.read_script_description(script_h.path)
+        description = script_h.load_description()
         if configuration_name not in description["Configurations"]:
             raise ValueError(f"Configuration '{configuration_name}' does not exist.")
         description["ActiveConfiguration"] = configuration_name
-        self._write_script_description_payload(description, script_h.path)
+        self._write_script_description_payload(
+            description, script_h.path, description_path=script_h.description_path
+        )
 
     def remove_component_from_script(self,
             script_h: ScriptHandle, component_id: str,
@@ -700,7 +776,7 @@ class Workspace:
         else:
             key = None
 
-        description = self.read_script_description(script_h.path)
+        description = script_h.load_description()
         selected_configuration = configuration_name or description["ActiveConfiguration"]
         assignments = self.script_configuration_components(
             description, selected_configuration
@@ -722,6 +798,7 @@ class Workspace:
             assignments,
             script_h.slots,
             configuration_name=selected_configuration,
+            description_path=script_h.description_path,
         )
 
     def remove_component(self, record_id: str) -> None:
@@ -745,7 +822,7 @@ class Workspace:
                 + "because it is assigned to scripts or has subcomponents.")
 
         for script_h in self.list_scripts():
-            description = self.read_script_description(script_h.path)
+            description = script_h.load_description()
             for configuration_name in description["Configurations"]:
                 self.remove_component_from_script(
                     script_h,
@@ -1010,7 +1087,8 @@ class Workspace:
                 target_configurations[target_name]["Components"] = self._rewrite_configuration_component_ids(
                     source_components, copied_root_ids)
                 self._write_script_description_payload(
-                    target_description, target_script.path
+                    target_description, target_script.path,
+                    description_path=target_script.description_path,
                 )
         except Exception:
             self.part_records.clear()
@@ -1023,8 +1101,8 @@ class Workspace:
             script_path: Path, language: str,
             assignments: dict[str, list[str]],
             spec: dict[str, str],
-            configuration_name: str | None = None) -> None:
-        existing = self.read_script_description(script_path)
+            configuration_name: str | None = None, *, description_path: Path | None = None) -> None:
+        existing = self.read_script_description(script_path, description_path=description_path)
         if existing is None:
             description = self.build_assignments_payload(
                 script_path,
@@ -1042,13 +1120,13 @@ class Workspace:
             existing["Language"] = language
             existing["Spec"] = spec
             description = existing
-        self._write_script_description_payload(description, script_path)
+        self._write_script_description_payload(description, script_path, description_path=description_path)
 
     def _write_script_description_payload(
-        self, description: dict[str, Any], script_path: Path
+        self, description: dict[str, Any], script_path: Path, *, description_path: Path | None = None
     ) -> None:
         description["ScriptPath"] = self._serialize_script_path(script_path, description)
-        assignments_path = self.get_script_description_path(script_path)
+        assignments_path = description_path or self.get_script_description_path(script_path)
         assignments_path.write_text(
             json.dumps(description, indent=4, sort_keys=False),
             encoding="utf-8",
@@ -1075,7 +1153,7 @@ class Workspace:
         if not script_h.path.exists():
             raise FileNotFoundError(f"Script not found: {script_h.path}")
 
-        description = self.read_script_description(script_h.path)
+        description = script_h.load_description()
         # Append to list for this key, or create new list
         selected_configuration = configuration_name or description["ActiveConfiguration"]
         components = self.script_configuration_components(
@@ -1121,6 +1199,7 @@ class Workspace:
             components,
             script_h.slots,
             configuration_name=selected_configuration,
+            description_path=script_h.description_path,
         )
 
     def build_assignments_payload(self,

@@ -24,7 +24,7 @@ class FakeWorkspace:
     def remove_component_from_script(
             self, script_handle, component_id, component_key,
             configuration_name=None):
-        self.removed = (component_id, component_key, configuration_name)
+        self.removed = (script_handle.description_path, component_id, component_key, configuration_name)
         components = self.script_configuration_components(
             self.description, configuration_name
         )
@@ -54,6 +54,8 @@ def test_configuration_selection_displays_and_removes_its_component(
         self.script_management_actions = qt.Control()
         self.configuration_actions = qt.Control()
         self.debug_script_button = qt.Control()
+        self.configure_script_button = qt.Control()
+        self.configure_button = qt.Control()
         self.new_configuration_button = qt.Control()
         self.duplicate_configuration_button = qt.Control()
         self.rename_configuration_button = qt.Control()
@@ -79,8 +81,9 @@ def test_configuration_selection_displays_and_removes_its_component(
     workspace = FakeWorkspace([first, second], description)
 
     class FakeScriptHandle:
-        def __init__(self, path, ws):
+        def __init__(self, path, ws, *, description_path):
             self.path = path
+            self.description_path = description_path
             self.ws = ws
             self.slots = {"slot": "type"}
 
@@ -98,12 +101,15 @@ def test_configuration_selection_displays_and_removes_its_component(
 
     editor = WorkspaceEditor()
     editor.workspace = workspace
+    description_path = tmp_path / "registered_script.json"
     configuration_item = qt.TreeWidgetItem(["Alternative"])
     configuration_item.setData(0, qt.Qt.ItemDataRole.UserRole, {
         "kind": "configuration",
         "script_path": str(tmp_path / "script.py"),
+        "description_path": str(description_path),
         "configuration_name": "Alternative",
     })
+    editor.script_tree.setCurrentItem(configuration_item)
 
     editor._on_script_changed(configuration_item, None)
 
@@ -121,6 +127,6 @@ def test_configuration_selection_displays_and_removes_its_component(
     monkeypatch.setattr(editor, "_reselect_workspace_part_node", lambda path: None)
     editor.remove_selected_component()
 
-    assert workspace.removed == (second.id, "slot", "Alternative")
+    assert workspace.removed == (description_path, second.id, "slot", "Alternative")
     refreshed_root = editor.script_part_tree.topLevelItem(0)
     assert refreshed_root.child(0).childCount() == 0
