@@ -54,7 +54,6 @@ def test_configuration_selection_displays_and_removes_its_component(
         self.script_management_actions = qt.Control()
         self.configuration_actions = qt.Control()
         self.debug_script_button = qt.Control()
-        self.configure_script_button = qt.Control()
         self.configure_button = qt.Control()
         self.new_configuration_button = qt.Control()
         self.duplicate_configuration_button = qt.Control()

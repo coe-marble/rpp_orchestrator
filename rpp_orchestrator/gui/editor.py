@@ -15,11 +15,13 @@ from uuid import uuid4
 from PyQt6.QtCore import QSignalBlocker, QTimer, Qt
 from PyQt6.QtGui import QAction, QColor
 from PyQt6.QtWidgets import (
+    QAbstractItemView,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
     QFormLayout,
     QGroupBox,
+    QHeaderView,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -29,6 +31,8 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QMenu,
     QStyle,
+    QTableWidget,
+    QTableWidgetItem,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -260,10 +264,6 @@ class WorkspaceEditor(QWidget):
         self.configure_button.clicked.connect(self.configure_selected_script)
         self.configure_button.setEnabled(False)
 
-        self.configure_script_button = QPushButton("Configure", self)
-        self.configure_script_button.clicked.connect(self.configure_selected_script)
-        self.configure_script_button.setEnabled(False)
-
         self.delete_script_button = QPushButton("Remove", self)
         self.delete_script_button.clicked.connect(self.delete_selected_script)
         self.delete_script_button.setEnabled(False)
@@ -307,7 +307,6 @@ class WorkspaceEditor(QWidget):
         script_management_actions_layout.setSpacing(6)
         script_management_actions_layout.addWidget(self.add_script_button)
         script_management_actions_layout.addWidget(self.refresh_scripts_button)
-        script_management_actions_layout.addWidget(self.configure_script_button)
         script_management_actions_layout.addWidget(self.delete_script_button)
 
         script_actions_layout.addWidget(self.help_label)
@@ -1217,7 +1216,6 @@ class WorkspaceEditor(QWidget):
         self.script_management_actions.setVisible(not has_selected_configuration)
         self.configuration_actions.setVisible(has_selected_configuration)
         self.debug_script_button.setEnabled(has_script)
-        self.configure_script_button.setEnabled(has_script)
         self.configure_button.setEnabled(has_selected_configuration)
         self.new_configuration_button.setEnabled(has_script)
         self.duplicate_configuration_button.setEnabled(has_selected_configuration)
@@ -1690,9 +1688,7 @@ class WorkspaceEditor(QWidget):
             configuration = description["Configurations"].get(configuration_name)
             if configuration is None:
                 raise ValueError(f"Configuration '{configuration_name}' does not exist.")
-            parameter_context = configuration.get("ParameterContext", {})
-            if not isinstance(parameter_context, dict):
-                raise ValueError("ParameterContext must be a dictionary.")
+            script_parameters = workspace.script_parameters(configuration)
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "Configure", str(exc))
             return
@@ -1716,12 +1712,60 @@ class WorkspaceEditor(QWidget):
         layout.addRow("&Runtime name", runtime_name_editor)
 
         namespace_editor = QLineEdit(dialog)
-        namespace = parameter_context.get("namespace")
-        if isinstance(namespace, str):
-            namespace_editor.setText(namespace)
+        namespace_editor.setText(script_parameters.get("namespace", ""))
         namespace_editor.setPlaceholderText("No namespace override")
         namespace_editor.setToolTip("Configuration namespace for ROS interfaces and component parameters.")
         layout.addRow("&Namespace", namespace_editor)
+
+        parameters_group = QGroupBox("Script parameters", dialog)
+        parameters_layout = QVBoxLayout(parameters_group)
+        parameters_table = QTableWidget(0, 2, parameters_group)
+        parameters_table.setHorizontalHeaderLabels(["Field", "JSON value"])
+        parameters_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        parameters_table.verticalHeader().hide()
+        parameters_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        parameters_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        parameters_table.setMinimumWidth(420)
+        parameters_table.setToolTip('Use JSON values such as "map", 1.5, true, or [1, 2].')
+        parameters_layout.addWidget(parameters_table)
+
+        def append_parameter(name: str, value: str) -> QTableWidgetItem:
+            row = parameters_table.rowCount()
+            parameters_table.insertRow(row)
+            field_item = QTableWidgetItem(name)
+            parameters_table.setItem(row, 0, field_item)
+            parameters_table.setItem(row, 1, QTableWidgetItem(value))
+            return field_item
+
+        for name, value in script_parameters.items():
+            if name != "namespace":
+                append_parameter(name, json.dumps(value, ensure_ascii=False))
+
+        parameter_buttons = QHBoxLayout()
+        add_parameter = QPushButton("Add field", parameters_group)
+        remove_parameter = QPushButton("Remove field", parameters_group)
+        remove_parameter.setEnabled(False)
+        parameter_buttons.addWidget(add_parameter)
+        parameter_buttons.addWidget(remove_parameter)
+        parameter_buttons.addStretch()
+        parameters_layout.addLayout(parameter_buttons)
+        layout.addRow(parameters_group)
+
+        def add_parameter_row() -> None:
+            field_item = append_parameter("", "")
+            parameters_table.setCurrentItem(field_item)
+            parameters_table.editItem(field_item)
+
+        def remove_parameter_row() -> None:
+            selected_rows = parameters_table.selectionModel().selectedRows()
+            if selected_rows:
+                parameters_table.removeRow(selected_rows[0].row())
+
+        add_parameter.clicked.connect(add_parameter_row)
+        remove_parameter.clicked.connect(remove_parameter_row)
+        parameters_table.itemSelectionChanged.connect(
+            lambda: remove_parameter.setEnabled(bool(parameters_table.selectionModel().selectedRows()))
+        )
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel,
@@ -1732,9 +1776,20 @@ class WorkspaceEditor(QWidget):
 
         def save_configuration() -> None:
             try:
+                parameters = {}
+                for row in range(parameters_table.rowCount()):
+                    name = parameters_table.item(row, 0).text().strip()
+                    if not name:
+                        raise ValueError("Script parameter field names cannot be empty.")
+                    if name in parameters:
+                        raise ValueError(f"Script parameter '{name}' is listed more than once.")
+                    try:
+                        parameters[name] = json.loads(parameters_table.item(row, 1).text())
+                    except json.JSONDecodeError as exc:
+                        raise ValueError(f"Script parameter '{name}' needs a valid JSON value.") from exc
                 workspace.set_script_settings(
                     script_handle, configuration_name, namespace=namespace_editor.text(),
-                    runtime_name=runtime_name_editor.text(),
+                    runtime_name=runtime_name_editor.text(), script_parameters=parameters,
                 )
             except (OSError, ValueError) as exc:
                 QMessageBox.warning(dialog, "Configure", str(exc))

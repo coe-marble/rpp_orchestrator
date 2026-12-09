@@ -236,7 +236,7 @@ def test_scripts_sharing_source_keep_separate_configuration_namespaces(tmp_path:
     control = workspace.link_registered_script(source, "demo::control_script", "demo", "cpp")
     following = workspace.link_registered_script(source, "demo::path_following", "demo", "cpp")
     workspace.create_script_configuration(
-        following, "Simulation", parameter_context={"frame": "map"}
+        following, "Simulation", script_parameters={"frame": "map"}
     )
 
     workspace.set_script_configuration_namespace(control, "Default", "primary")
@@ -245,16 +245,22 @@ def test_scripts_sharing_source_keep_separate_configuration_namespaces(tmp_path:
 
     assert control.description_path != following.description_path
     assert scripts["demo::control_script"].load_description()["Configurations"]["Default"][
-        "ParameterContext"
+        "ScriptParameters"
     ] == {"namespace": "primary"}
     assert scripts["demo::path_following"].load_description()["Configurations"]["Simulation"][
-        "ParameterContext"
+        "ScriptParameters"
     ] == {"frame": "map", "namespace": "survey"}
 
-    workspace.set_script_configuration_namespace(following, "Simulation", "")
-    assert following.load_description()["Configurations"]["Simulation"]["ParameterContext"] == {
-        "frame": "map"
+    workspace.set_script_settings(
+        following, "Simulation", namespace="", runtime_name="route_follower",
+        script_parameters={"options": {"enabled": True}, "offset": [1, 2]},
+    )
+    description = following.load_description()
+    assert description["RuntimeName"] == "route_follower"
+    assert description["Configurations"]["Simulation"]["ScriptParameters"] == {
+        "options": {"enabled": True}, "offset": [1, 2],
     }
+    assert "ScriptParameters" not in description["Configurations"]["Default"]
 
 
 def test_default_script_source_is_language_dependent() -> None:

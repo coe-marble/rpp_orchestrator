@@ -47,6 +47,13 @@ def _json_load(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _validate_script_parameters(parameters: Any) -> None:
+    if not isinstance(parameters, dict):
+        raise ValueError("Script parameters must be a JSON object.")
+    if not isinstance(parameters.get("namespace", ""), str):
+        raise ValueError("Script namespace must be a string.")
+
+
 @dataclass(frozen=True)
 class ScriptDescription:
     script_path: Path
@@ -620,11 +627,17 @@ class Workspace:
                 f"Configuration '{configuration_name}' does not exist."
             ) from exc
 
+    @staticmethod
+    def script_parameters(configuration: dict[str, Any]) -> dict[str, Any]:
+        parameters = configuration.get("ScriptParameters", {})
+        _validate_script_parameters(parameters)
+        return parameters
+
     def create_script_configuration(
         self,
         script_h: ScriptHandle,
         configuration_name: str,
-        *, parameter_context: dict[str, Any] | None = None,
+        *, script_parameters: dict[str, Any] | None = None,
     ) -> None:
         name = configuration_name.strip()
         if not name:
@@ -635,10 +648,10 @@ class Workspace:
             raise ValueError(f"Configuration '{name}' already exists.")
 
         configurations[name] = {"Components": {}}
-        if parameter_context is not None:
-            if not isinstance(parameter_context, dict) or not isinstance(parameter_context.get("namespace", ""), str):
-                raise ValueError("ParameterContext must be a dictionary with a string namespace")
-            configurations[name]["ParameterContext"] = copy.deepcopy(parameter_context)
+        if script_parameters is not None:
+            _validate_script_parameters(script_parameters)
+            json.dumps(script_parameters, allow_nan=False)
+            configurations[name]["ScriptParameters"] = script_parameters
         self._write_script_description_payload(
             description, script_h.path, description_path=script_h.description_path
         )
@@ -653,25 +666,30 @@ class Workspace:
     def set_script_settings(
         self, script_h: ScriptHandle, configuration_name: str, *,
         namespace: str, runtime_name: str | None = None,
+        script_parameters: dict[str, Any] | None = None,
     ) -> None:
         description = script_h.load_description()
         if description is None:
             raise ValueError(f"Script description '{script_h.description_path}' is unavailable.")
         self.script_configuration_components(description, configuration_name)
         configuration = description["Configurations"][configuration_name]
-        context = configuration.get("ParameterContext", {})
-        if not isinstance(context, dict):
-            raise ValueError("ParameterContext must be a dictionary.")
-        context = context.copy()
+        if script_parameters is None:
+            parameters = self.script_parameters(configuration).copy()
+        else:
+            _validate_script_parameters(script_parameters)
+            parameters = script_parameters.copy()
+            if "namespace" in parameters:
+                raise ValueError("Use the dedicated namespace field to set the script namespace.")
+        json.dumps(parameters, allow_nan=False)
         namespace = namespace.strip()
         if namespace:
-            context["namespace"] = namespace
+            parameters["namespace"] = namespace
         else:
-            context.pop("namespace", None)
-        if context:
-            configuration["ParameterContext"] = context
+            parameters.pop("namespace", None)
+        if parameters:
+            configuration["ScriptParameters"] = parameters
         else:
-            configuration.pop("ParameterContext", None)
+            configuration.pop("ScriptParameters", None)
         if runtime_name is not None:
             runtime_name = runtime_name.strip()
             if runtime_name:
