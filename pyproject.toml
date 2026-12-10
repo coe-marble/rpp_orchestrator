@@ -9,8 +9,8 @@ description = "RPP orchestration and workspace management"
 requires-python = ">=3.10"
 dependencies = [
     "rpp-common>=0.2,<0.3",
-    "rpp-plugin-registrator>=0.2,<0.3",
-    "rpp-py>=0.2,<0.3",
+    "rpp-plugin-registrator>=0.2,<0.4",
+    "rpp-py>=0.2,<0.4",
 ]
 
 [project.optional-dependencies]
