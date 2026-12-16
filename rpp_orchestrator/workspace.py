@@ -53,15 +53,19 @@ class ScriptDescription:
     configurations: dict[str, dict[str, Any]]
     active_configuration: str
     spec: dict[str, str]
+    runtime_name: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        description = {
             "ScriptPath": str(self.script_path),
             "Language": self.language,
             "Configurations": self.configurations,
             "ActiveConfiguration": self.active_configuration,
             "Spec": self.spec
         }
+        if self.runtime_name:
+            description["RuntimeName"] = self.runtime_name
+        return description
 
 
 class Workspace:
@@ -597,6 +601,15 @@ class Workspace:
             raise ValueError(
                 f"Configuration '{configuration_name}' does not exist."
             ) from exc
+
+    @staticmethod
+    def script_parameters(configuration: dict[str, Any]) -> dict[str, Any]:
+        parameters = configuration.get("ScriptParameters", {})
+        if not isinstance(parameters, dict):
+            raise ValueError("Script parameters must be a JSON object.")
+        if not isinstance(parameters.get("namespace", ""), str):
+            raise ValueError("Script namespace must be a string.")
+        return parameters
 
     def create_script_configuration(
         self,

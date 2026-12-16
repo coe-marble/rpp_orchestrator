@@ -28,3 +28,7 @@ version = {attr = "rpp_orchestrator.__version__"}
 
 [tool.setuptools.packages.find]
 include = ["rpp_orchestrator", "rpp_orchestrator.*"]
+
+[tool.setuptools.data-files]
+"share/ament_index/resource_index/packages" = ["resource/rpp_orchestrator"]
+"share/rpp_orchestrator" = ["package.xml"]
