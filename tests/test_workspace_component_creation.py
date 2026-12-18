@@ -4,7 +4,6 @@ import importlib
 import importlib.util
 import json
 from pathlib import Path
-import sys
 import tempfile
 from typing import Generator
 import types
@@ -13,19 +12,6 @@ from uuid import UUID
 import pytest
 from unittest import mock
 
-
-
-RPP_TESTING_PATH = Path(__file__).parent.parent.parent.resolve() \
-    / "rpp_testing" / "rpp_testing"
-FIXTURE_WORKSPACES_PATH = RPP_TESTING_PATH / "data" / "mock_workspaces"
-
-MOCK_WORKSPACE_EMPTY = FIXTURE_WORKSPACES_PATH / "empty_workspace"
-MOCK_WORKSPACE_POPULATED = FIXTURE_WORKSPACES_PATH / "mock_workspace"
-SAVE_MOCK_WORKSPACE_TO_PATH = True  # Set to True to save the mock workspace to disk for inspection
-REPO_ROOT = Path(__file__).resolve().parents[2]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-
 from rpp_orchestrator.component_storage import LinkedComponentRecord
 from rpp_orchestrator.workspace import create_workspace, open_workspace, default_script_source
 from rpp_plugin_registrator.library_manager import LibraryManager
@@ -33,6 +19,17 @@ from rpp_plugin_registrator import registry_config as rp
 from rpp_orchestrator.workspace import Workspace, ComponentRecord
 from fake_qt_helpers import install_fake_qt
 from utils import create_mock_workspace, example_source, setup_test_plugins
+
+
+# Keep the workspace's src directory off sys.path. Its outer rpp_testing
+# directory can shadow the editable package that provides the plugin schemas.
+RPP_TESTING_PATH = Path(__file__).parent.parent.parent.resolve() \
+    / "rpp_testing" / "rpp_testing"
+FIXTURE_WORKSPACES_PATH = RPP_TESTING_PATH / "data" / "mock_workspaces"
+
+MOCK_WORKSPACE_EMPTY = FIXTURE_WORKSPACES_PATH / "empty_workspace"
+MOCK_WORKSPACE_POPULATED = FIXTURE_WORKSPACES_PATH / "mock_workspace"
+SAVE_MOCK_WORKSPACE_TO_PATH = True  # Set to True to save the mock workspace to disk for inspection
 
 
 @pytest.fixture(scope="module")
